@@ -26,6 +26,8 @@ FLIGHT = [  # (label, seconds, hub command)
 
 
 class Peer:
+    PROGRAM = None                    # a subclass's own steps (system_peer.py); STEPS otherwise
+
     def __init__(self, ctx):
         self.ctx = ctx
         self.mav = mavlink.MAVLink(None, srcSystem=255, srcComponent=190)
@@ -99,9 +101,10 @@ class Peer:
                 if not getattr(self, f"is_{name}")() and self.now() < deadline:
                     return
                 self.until = None
-            if self.pc >= len(STEPS):
+            steps = self.PROGRAM or STEPS
+            if self.pc >= len(steps):
                 return
-            kind, *args = STEPS[self.pc]
+            kind, *args = steps[self.pc]
             self.pc += 1
             if kind == "do":
                 getattr(self, args[0])(*args[1:])

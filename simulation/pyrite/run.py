@@ -4,7 +4,8 @@
     PYRITE_SIM=<pyrite>/target/release/sim PYRITE_FIXTURES=<sim-fixtures checkout> \
     PYRITE_PYSITE=<dir with pymavlink> python3 simulation/pyrite/run.py drone
 
-Stages: `drone` is S3-A/S3-B's flight-controller half with the hub's command records played by
+Stages: `system` is the whole gesture-controlled drone (3 ESP32-S3 + F405 + plant) driven by peers only, so it can be snapshotted
+(PYRITE_SIM_ARGS="--save-snapshot X --snapshot-at S" / "--restore X"); `test` runs the thread-driven firmware/tests scripts; `drone` is S3-A/S3-B's flight-controller half with the hub's command records played by
 peers/flight_peer.py (the hub's own ESP32-S3 images need ESP-IDF, not installed yet).
 The board is the sim-fixtures matek-f405-wing board with its IMU and barometer swapped for the
 plant's (simulation/drone/imu_plant.py, baro_plant.py), a motor tap and the ground station.
@@ -23,7 +24,7 @@ DRONE = ROOT / "simulation/drone"
 ELF = ROOT / "tmp/drone/matekf405-wing-arducopter.elf"      # simulation/drone/fetch_arducopter.sh
 
 
-def board(fixtures: Path, gcs: Path = None, plant: bool = True) -> Path:
+def board(fixtures: Path, gcs: Path = None, plant: bool = True, name: str = "f405-drone.board") -> Path:
     base = fixtures / "tests/stm/matek-f405-wing"
     text = (base / "f405-wing-v2.board").read_text()
     if plant:
@@ -53,17 +54,41 @@ tap: Scripted.ScriptedPeripheral @ sysbus 0xA0000400
 '''
     out = HERE.parents[1] / "tmp/pyrite"
     out.mkdir(parents=True, exist_ok=True)
-    path = out / "f405-drone.board"
-    path.write_text(text)
+    path = out / name
+    put(path, text)
     return path
+
+
+def put(path: Path, text: str) -> None:
+    """Write only a changed file, so runs started side by side never read a half-rewritten board or script."""
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
 
 
 PEERS = HERE / "shim"
 HAND_I2C = {0x6A: "lsm6ds3trc.py", 0x1C: "lis3mdl.py"}
 
 
-def esp_board(name: str, out: Path, hand: str | None, i2c: bool) -> Path:
-    """Console, ADC-pad and GPIO7 peers (and the hand's IMU and magnetometer) on one ESP32-S3."""
+SAVABLE = """
+
+import pickle
+
+
+def _snapshot(self):
+    return pickle.dumps({k: v for k, v in vars(self).items() if k != "ctx"})
+
+
+def _restore(self, data):
+    vars(self).update(pickle.loads(data))
+
+
+Slave.snapshot, Slave.restore = _snapshot, _restore
+"""
+
+
+def esp_board(name: str, out: Path, hand: str | None, i2c: bool, module: str = "pp_peers", savable: bool = False) -> Path:
+    """Console, ADC-pad and GPIO7 peers (and the hand's IMU and magnetometer) on one ESP32-S3.
+    `savable`: the system scenario's peers (gd_peers) and IMU fixtures with snapshot()/restore() appended to the copy."""
     gen = out / "peers"
     gen.mkdir(parents=True, exist_ok=True)
     text = ""
@@ -71,17 +96,18 @@ def esp_board(name: str, out: Path, hand: str | None, i2c: bool) -> Path:
                             ("adc", "AdcPeer", "Peripheral", "adc: Scripted.ScriptedPeripheral @ sysbus 0xA0000400\n    size: 0x4"),
                             ("gpio", "GpioPeer", "Slave", "enable: Scripted.ScriptedGpioPeer @ none\n    numberOfGpios: 1\n    0 -> gpio@7")):
         script = gen / f"{name}-{part}.py"
-        script.write_text(f'import pp_peers\n\n\nclass {base}(pp_peers.{cls}):\n    NAME = "{name}"\n')
+        bridge = '    BRIDGE = True\n' if savable and name == "hub" and part == "console" else ""
+        put(script, f'import {module}\n\n\nclass {base}({module}.{cls}):\n    NAME = "{name}"\n{bridge}')
         head, _, rest = decl.partition("\n")
         text += f'{head}\n    file: "{script}"\n' + (rest + "\n" if rest else "")
     if i2c:
         for address, fixture in HAND_I2C.items():
             copy = gen / f"{name}-{fixture}"
             source = (ROOT / "firmware/tests/fixtures" / fixture).read_text()
-            copy.write_text((f'HAND = "{hand}"\n' if hand else "") + source)
+            put(copy, (f'HAND = "{hand}"\n' if hand else "") + source + (SAVABLE if savable else ""))
             text += f'imu_{address:02x}: I2C.ScriptedI2cSlave @ i2c0 0x{address:X}\n    file: "{copy}"\n'
     path = out / f"{name}.board"
-    path.write_text(text)
+    put(path, text)
     return path
 
 
@@ -121,9 +147,36 @@ def run_test(args, sim: str, fixtures: Path) -> int:
     return code
 
 
+def run_system(args, sim: str, fixtures: Path) -> int:
+    """Left + right + hub + F405 + plant with no script thread: peers/system_peer.py conducts the whole gesture flight as a
+    state machine and the hub's console peer is the host bridge, so every piece of state can be saved (--save-snapshot)."""
+    out = ROOT / "tmp/pyrite/system"
+    out.mkdir(parents=True, exist_ok=True)
+    build = ROOT / "tmp/pyrite/build"
+    machines = ""
+    for name in ("left", "right", "hub"):
+        board_file = esp_board(name, out, name if name != "hub" else None, name != "hub", module="gd_peers", savable=True)
+        machines += (f"  {name}:\n    mcu: ESP32-S3-WROOM-1-N8R2\n    elf: {build / f'hand-{name}' / 'sim.elf' if name != 'hub' else build / 'hub/sim.elf'}\n"
+                     f"    overlay: {board_file}\n")
+    machines += (f"  drone:\n    mcu: STM32F405RG\n    elf: {ELF}\n"
+                 f"    overlay: {board(fixtures, gcs=HERE / 'peers/system_peer.py', plant=True, name='f405-system.board')}\n")
+    scenario = out / "system.yaml"
+    put(scenario, f"machines:\n{machines}media:\n  - type: ble\n    connect: [left.radio, right.radio, hub.radio]\n"
+                        "  - type: uart\n    connect: [drone.usart1, drone.gcs]\n"
+                        f"timeout: {args.timeout}\nexpect:\n  - \"RESULT: PASS\"\nexpect_absent:\n  - \"RESULT: FAIL\"\n  - \"HardFault\"\n")
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PALMPILOT_DRONE="f405", PALMPILOT_DRONE_BOARD=str(fixtures / "tests/stm/matek-f405-wing"),
+               PYTHONPATH=os.pathsep.join(filter(None, [str(HERE / "peers"), str(DRONE), str(ROOT / "firmware/tests/fixtures"),
+                                                        os.environ.get("PYRITE_PYSITE")])))
+    start = time.monotonic()
+    code = subprocess.run([sim, "run", "--scenario", str(scenario), "--ascii", *os.environ.get("PYRITE_SIM_ARGS", "").split()],
+                          env=env, cwd=ROOT).returncode
+    print(f"wall {time.monotonic() - start:.0f} s, exit {code}", file=sys.stderr)
+    return code
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=["drone", "test"])
+    ap.add_argument("stage", choices=["drone", "test", "system"])
     ap.add_argument("script", nargs="?", help="test: a firmware/tests/s*.py script, run unmodified")
     ap.add_argument("--machines", default="", help="test: comma list of ESP32-S3 machines: hand, or left,right,hub")
     ap.add_argument("--drone", action="store_true", help="test: add the F405 ArduCopter machine, the hub bridge to its USART1")
@@ -135,6 +188,8 @@ def main() -> int:
     fixtures = Path(os.environ.get("PYRITE_FIXTURES") or sys.exit("set PYRITE_FIXTURES to a sim-fixtures checkout"))
     if not ELF.exists():
         sys.exit(f"{ELF} missing: run sh simulation/drone/fetch_arducopter.sh")
+    if args.stage == "system":
+        return run_system(args, sim, fixtures)
     if args.stage == "test":
         return run_test(args, sim, fixtures)
     scenario = ROOT / "tmp/pyrite/drone.yaml"
