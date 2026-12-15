@@ -186,7 +186,7 @@ def run_system(args, sim: str, fixtures: Path) -> int:
         machines += (f"  {name}:\n    mcu: ESP32-S3-WROOM-1-N8R2\n    elf: {build / f'hand-{name}' / 'sim.elf' if name != 'hub' else build / 'hub/sim.elf'}\n"
                      f"    overlay: {board_file}\n")
     h7 = args.fc == "h7"
-    h7_elf = ROOT / "tmp/drone/pixhawk6x-gesture.elf"                  # simulation/drone/pixhawk6x/build.sh
+    h7_elf = ROOT / f"tmp/drone/pixhawk6x-{os.environ.get('PYRITE_H7_ELF', 'gesture')}.elf"                # simulation/drone/pixhawk6x/build.sh
     if h7 and not h7_elf.exists():
         sys.exit(f"{h7_elf} missing: run sh simulation/drone/pixhawk6x/build.sh")
     gcs = HERE / "peers/system_peer.py"
@@ -200,11 +200,25 @@ def run_system(args, sim: str, fixtures: Path) -> int:
     env = dict(os.environ, PYTHONUNBUFFERED="1", PALMPILOT_DRONE=args.fc, PALMPILOT_DRONE_BOARD=str(board_dir),
                PYTHONPATH=os.pathsep.join(filter(None, [str(HERE / "peers"), str(DRONE), str(ROOT / "firmware/tests/fixtures"),
                                                         os.environ.get("PYRITE_PYSITE")])))
+    sa = os.environ.get("PYRITE_SIM_ARGS", "").split()
+    if "--save-snapshot" in sa:
+        Path(sa[sa.index("--save-snapshot") + 1]).unlink(missing_ok=True)       # a stale file must not pass for this save
     start = time.monotonic()
-    code = subprocess.run([sim, "run", "--scenario", str(scenario), "--ascii", *os.environ.get("PYRITE_SIM_ARGS", "").split()],
-                          env=env, cwd=ROOT).returncode
+    code = subprocess.run([sim, "run", "--scenario", str(scenario), "--ascii", *sa], env=env, cwd=ROOT).returncode
     print(f"wall {time.monotonic() - start:.0f} s, exit {code}", file=sys.stderr)
-    return code
+    return saved_ok(code)
+
+
+def saved_ok(code: int) -> int:
+    """A save run stops before the verdict (exit 1); it succeeded if the snapshot file was written."""
+    sa = os.environ.get("PYRITE_SIM_ARGS", "").split()
+    if "--save-snapshot" not in sa or "--snapshot-at" not in sa:
+        return code
+    path = Path(sa[sa.index("--save-snapshot") + 1])
+    if path.is_file() and path.stat().st_size > 0 and "--restore" not in sa:
+        print(f"SNAPSHOT SAVED at {sa[sa.index('--snapshot-at') + 1]} s: {path}")
+        return 0
+    return code or 1
 
 
 def main() -> int:
