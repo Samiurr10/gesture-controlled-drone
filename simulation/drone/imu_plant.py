@@ -18,7 +18,8 @@ _base = _board_peers.load("icm42688")
 
 class Slave(_base.Slave):
     def tick(self):
-        bus_read = getattr(self.ctx, "bus_read", None) or quad_plant.BUS_READ
+        # A pyrite peer's ctx.bus_read raises outside the peripheral's own on_timer: prefer the harness's reader.
+        bus_read = quad_plant.BUS_READ or self.ctx.bus_read
         quad_plant.PLANT.advance(self.ctx.now_us, bus_read)
         self.accel_g = quad_plant.PLANT.accel_g()
         self.gyro_dps = quad_plant.PLANT.gyro_dps()
