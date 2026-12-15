@@ -1,0 +1,6 @@
+machines:
+  fc:
+    mcu: STM32F405RG
+    elf: $PYRITE_FIXTURES/tests/stm/matek-f405-wing/hello-usb/matek_f405_hello_usb.elf
+    overlay: bus_read.board
+timeout: 0.2

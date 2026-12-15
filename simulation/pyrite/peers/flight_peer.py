@@ -28,6 +28,7 @@ class Peer:
         self.mav.robust_parsing = True
         self.ticks = 0
         self.checks = []
+        self.last_beat = 0.0
         self.stream = None            # the hub's command record, repeated every 20 ms as a hub prints it
         rc_link.reset()
         quad_plant.PLANT.reset()
@@ -77,6 +78,9 @@ class Peer:
         elif kind == "RC_CHANNELS":
             rc_link.rc_reported = [getattr(message, f"chan{i}_raw") for i in range(1, 9)]
         elif kind == "HEARTBEAT" and message.get_srcSystem() == 1:
+            if rc_link.heartbeat is not None and now - self.last_beat > 1.5:
+                self.say(f"STALL heartbeat gap {now - self.last_beat:.1f} s ending t={now:.1f}")
+            self.last_beat = now
             rc_link.heartbeat = {"type": message.type, "base_mode": message.base_mode,
                                  "custom_mode": message.custom_mode, "system_status": message.system_status}
             rc_link.heartbeats += 1

@@ -14,6 +14,7 @@ class Peer:
     def __init__(self, ctx):
         self.ctx = ctx
         self.mav = mavlink.MAVLink(None, srcSystem=255, srcComponent=190)
+        self.mav.robust_parsing = True       # a stray byte on the link is not an error (pyrite counts peer exceptions as failures)
         self.ticks = 0
         ctx.schedule_periodic(TICK_US)
 

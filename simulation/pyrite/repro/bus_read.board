@@ -1,0 +1,2 @@
+imu: SPI.ScriptedSpiSlave @ spi1
+    file: "bus_read_slave.py"

@@ -18,7 +18,7 @@ _base = _board_peers.load("icm42688")
 
 class Slave(_base.Slave):
     def tick(self):
-        # A pyrite peer's ctx.bus_read raises outside the peripheral's own on_timer: prefer the harness's reader.
+        # A pyrite SPI slave's ctx has no bus_read: prefer the harness's reader (pyrite: peers/motor_tap.py).
         bus_read = quad_plant.BUS_READ or self.ctx.bus_read
         quad_plant.PLANT.advance(self.ctx.now_us, bus_read)
         self.accel_g = quad_plant.PLANT.accel_g()
