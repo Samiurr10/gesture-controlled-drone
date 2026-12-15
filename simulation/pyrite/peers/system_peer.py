@@ -47,6 +47,10 @@ class Peer(flight_peer.Peer):
         self.yaw_turned = self.yaw_last = 0.0
 
     def on_timer(self):
+        tick_us = (self.ticks + 1) * flight_peer.TICK_US
+        for arrived_us, line in gd_state.due(gd_state.bridge["hub"], tick_us):
+            gd_state.note_margin("hub", tick_us - arrived_us)
+            rc_link.apply_line(line)
         roll, _, yaw = PLANT.euler_deg()
         self.max_alt, self.max_roll = max(self.max_alt, -PLANT.pos[2]), max(self.max_roll, roll)
         self.yaw_turned += _angle(yaw, self.yaw_last)
@@ -139,6 +143,8 @@ class Peer(flight_peer.Peer):
     def check_flight(self):
         self.check(f"peak altitude >= {MIN_PEAK_M} m", self.max_alt >= MIN_PEAK_M, f"{self.max_alt:.2f} m")
         self.check(f"yawed through >= {MIN_YAW_DEG:.0f} deg", abs(self.yaw_turned) >= MIN_YAW_DEG, f"{self.yaw_turned:+.1f} deg")
+        margin = gd_state.margin["hub"]
+        self.say(f"BRIDGE margin: {margin['n']} lines waited {margin['min']}..{margin['max']} us for the 20 ms tick; per ms {margin['ms']}")
         panics = [m for m in MACHINES if gd_state.panic[m]]
         self.check("no firmware panic on any ESP32-S3", not panics, str(panics))
 
@@ -240,6 +246,7 @@ def _program():
     do("show", "disarmed")
     do("check_disarmed")
     do("check_flight")
+    hold(0.2)                         # the check text drains first: a verdict sent into a busy line can be split by another machine's record
     do("verdict")
     return s
 

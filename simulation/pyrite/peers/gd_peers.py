@@ -47,7 +47,7 @@ class ConsolePeer:
             seen["count"][kind] = seen["count"].get(kind, 0) + 1
             seen["last"][kind] = record
         if self.BRIDGE:
-            rc_link.apply_line(text)
+            gd_state.bridge[self.NAME].append((self.ctx.now_us, text))   # the conductor's tick applies it, whatever order the peers ran in
 
     def on_timer(self):
         self.ticks += 1

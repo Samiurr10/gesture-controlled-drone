@@ -13,11 +13,14 @@ level = {}       # machine -> [(effective us, GPIO7 level)]
 tx = {}          # machine -> [(effective us, bytes)] for its console
 records = {}     # machine -> {"count": {type: n}, "last": {type: record}}
 panic = {}       # machine -> True once the console printed "Guru Meditation"
+bridge = {}      # machine -> [(us the line's last byte arrived, line)] from the hub console, applied by the conductor's next tick
+margin = {}      # machine -> bridge statistics: n, min and max us a line waited for the tick, a histogram per ms
 
 
 def reset(machines):
     for table, empty in ((volts, list), (level, list), (tx, list), (panic, lambda: False),
-                         (records, lambda: {"count": {}, "last": {}})):
+                         (records, lambda: {"count": {}, "last": {}}), (bridge, list),
+                         (margin, lambda: {"n": 0, "min": None, "max": 0, "ms": [0] * 20})):
         table.clear()
         table.update({m: empty() for m in machines})
 
@@ -41,10 +44,20 @@ def last(machine, kind):
 
 def snapshot_state():
     return pickle.dumps({k: dict(v) for k, v in (("volts", volts), ("level", level), ("tx", tx),
-                                                   ("records", records), ("panic", panic))})
+                                                   ("records", records), ("panic", panic),
+                                                   ("bridge", bridge), ("margin", margin))})
 
 
 def restore_state(data):
-    for name, table in (("volts", volts), ("level", level), ("tx", tx), ("records", records), ("panic", panic)):
+    for name, table in (("volts", volts), ("level", level), ("tx", tx), ("records", records), ("panic", panic),
+                          ("bridge", bridge), ("margin", margin)):
         table.clear()
         table.update(pickle.loads(data)[name])
+
+
+def note_margin(machine, wait_us):
+    m = margin[machine]
+    m["n"] += 1
+    m["min"] = wait_us if m["min"] is None else min(m["min"], wait_us)
+    m["max"] = max(m["max"], wait_us)
+    m["ms"][min(wait_us // 1000, 19)] += 1
