@@ -60,7 +60,7 @@ tap: Scripted.ScriptedPeripheral @ sysbus 0xA0000400
     return path
 
 
-def h7_board(fixtures: Path, gcs: Path, name: str = "h7-system.board") -> Path:
+def h7_board(fixtures: Path, gcs: Path, tag: str = "") -> Path:
     """sim-fixtures' Pixhawk 6X board with its three ICM-45686 and the BMP388 moved by the plant, a motor tap and the ground station."""
     base = fixtures / "tests/stm/pixhawk6x/arducopter-valkyrie"
     out = HERE.parents[1] / "tmp/pyrite"
@@ -70,7 +70,7 @@ def h7_board(fixtures: Path, gcs: Path, name: str = "h7-system.board") -> Path:
         text = re.sub(rf"(imu{slot}: SPI\.ScriptedSpiSlave @ spi{slot}\n)    [^\n]*\n",
                       rf"""\1    script: "exec(open('{DRONE / 'imu45686_plant.py'}').read()); SLOT = {slot}"\n""", text)
     text = text.replace("{TEST_DIR}/../arducopter-sitl-replay/peers/bmp388.py", str(DRONE / "bmp388_plant.py"))
-    card = out / "h7-card.img"                      # the card is written to; keep the fixture's image clean
+    card = out / f"h7-card{tag}.img"                      # the card is written to; keep the fixture's image clean
     shutil.copyfile(base / "card.img", card)
     text = text.replace("{TEST_DIR}/card.img", str(card)).replace("{TEST_DIR}", str(base))
     text = re.sub(r'(gcs: UART\.ScriptedUartPeer @ sysbus 0xA0000000\n)    file: "[^"]*"', rf'\1    file: "{gcs}"', text)
@@ -80,7 +80,7 @@ tap: Scripted.ScriptedPeripheral @ sysbus 0xA0000400
     size: 0x4
     file: "{HERE / "peers/motor_tap.py"}"
 '''
-    path = out / name
+    path = out / f"h7-system{tag}.board"
     put(path, text)
     return path
 
@@ -176,7 +176,8 @@ def run_test(args, sim: str, fixtures: Path) -> int:
 def run_system(args, sim: str, fixtures: Path) -> int:
     """Left + right + hub + F405 + plant with no script thread: peers/system_peer.py conducts the whole gesture flight as a
     state machine and the hub's console peer is the host bridge, so every piece of state can be saved (--save-snapshot)."""
-    out = ROOT / "tmp/pyrite/system"
+    tag = os.environ.get("PYRITE_TAG", "")             # runs side by side (the card image is written to) take a tag each
+    out = ROOT / f"tmp/pyrite/system{tag}"
     out.mkdir(parents=True, exist_ok=True)
     build = ROOT / "tmp/pyrite/build"
     machines = ""
@@ -190,7 +191,7 @@ def run_system(args, sim: str, fixtures: Path) -> int:
         sys.exit(f"{h7_elf} missing: run sh simulation/drone/pixhawk6x/build.sh")
     gcs = HERE / "peers/system_peer.py"
     machines += (f"  drone:\n    mcu: {'Pixhawk6X' if h7 else 'STM32F405RG'}\n    elf: {h7_elf if h7 else ELF}\n"
-                 f"    overlay: {h7_board(fixtures, gcs) if h7 else board(fixtures, gcs=gcs, plant=True, name='f405-system.board')}\n")
+                 f"    overlay: {h7_board(fixtures, gcs, tag) if h7 else board(fixtures, gcs=gcs, plant=True, name='f405-system.board')}\n")
     scenario = out / ("system-h7.yaml" if h7 else "system.yaml")
     put(scenario, f"machines:\n{machines}media:\n  - type: ble\n    connect: [left.radio, right.radio, hub.radio]\n"
                         f"  - type: uart\n    connect: [drone.{'uart7' if h7 else 'usart1'}, drone.gcs]\n"
@@ -199,9 +200,8 @@ def run_system(args, sim: str, fixtures: Path) -> int:
     env = dict(os.environ, PYTHONUNBUFFERED="1", PALMPILOT_DRONE=args.fc, PALMPILOT_DRONE_BOARD=str(board_dir),
                PYTHONPATH=os.pathsep.join(filter(None, [str(HERE / "peers"), str(DRONE), str(ROOT / "firmware/tests/fixtures"),
                                                         os.environ.get("PYRITE_PYSITE")])))
-    console = ["--usb-cdc-console", "drone.usb_otg_fs"] if h7 else []        # the H7's SERIAL0 is USB CDC
     start = time.monotonic()
-    code = subprocess.run([sim, "run", "--scenario", str(scenario), "--ascii", *console, *os.environ.get("PYRITE_SIM_ARGS", "").split()],
+    code = subprocess.run([sim, "run", "--scenario", str(scenario), "--ascii", *os.environ.get("PYRITE_SIM_ARGS", "").split()],
                           env=env, cwd=ROOT).returncode
     print(f"wall {time.monotonic() - start:.0f} s, exit {code}", file=sys.stderr)
     return code
