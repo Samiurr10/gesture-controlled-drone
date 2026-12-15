@@ -13,6 +13,7 @@ plant's (simulation/drone/imu_plant.py, baro_plant.py), a motor tap and the grou
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -54,6 +55,31 @@ tap: Scripted.ScriptedPeripheral @ sysbus 0xA0000400
 '''
     out = HERE.parents[1] / "tmp/pyrite"
     out.mkdir(parents=True, exist_ok=True)
+    path = out / name
+    put(path, text)
+    return path
+
+
+def h7_board(fixtures: Path, gcs: Path, name: str = "h7-system.board") -> Path:
+    """sim-fixtures' Pixhawk 6X board with its three ICM-45686 and the BMP388 moved by the plant, a motor tap and the ground station."""
+    base = fixtures / "tests/stm/pixhawk6x/arducopter-valkyrie"
+    out = HERE.parents[1] / "tmp/pyrite"
+    out.mkdir(parents=True, exist_ok=True)
+    text = (base / "pixhawk6x.board").read_text()
+    for slot in (1, 2, 3):
+        text = re.sub(rf"(imu{slot}: SPI\.ScriptedSpiSlave @ spi{slot}\n)    [^\n]*\n",
+                      rf"""\1    script: "exec(open('{DRONE / 'imu45686_plant.py'}').read()); SLOT = {slot}"\n""", text)
+    text = text.replace("{TEST_DIR}/../arducopter-sitl-replay/peers/bmp388.py", str(DRONE / "bmp388_plant.py"))
+    card = out / "h7-card.img"                      # the card is written to; keep the fixture's image clean
+    shutil.copyfile(base / "card.img", card)
+    text = text.replace("{TEST_DIR}/card.img", str(card)).replace("{TEST_DIR}", str(base))
+    text = re.sub(r'(gcs: UART\.ScriptedUartPeer @ sysbus 0xA0000000\n)    file: "[^"]*"', rf'\1    file: "{gcs}"', text)
+    text += f'''
+// Reads the motor timers for quad_plant (not bus-addressed; parked on a 4-byte window).
+tap: Scripted.ScriptedPeripheral @ sysbus 0xA0000400
+    size: 0x4
+    file: "{HERE / "peers/motor_tap.py"}"
+'''
     path = out / name
     put(path, text)
     return path
@@ -158,17 +184,24 @@ def run_system(args, sim: str, fixtures: Path) -> int:
         board_file = esp_board(name, out, name if name != "hub" else None, name != "hub", module="gd_peers", savable=True)
         machines += (f"  {name}:\n    mcu: ESP32-S3-WROOM-1-N8R2\n    elf: {build / f'hand-{name}' / 'sim.elf' if name != 'hub' else build / 'hub/sim.elf'}\n"
                      f"    overlay: {board_file}\n")
-    machines += (f"  drone:\n    mcu: STM32F405RG\n    elf: {ELF}\n"
-                 f"    overlay: {board(fixtures, gcs=HERE / 'peers/system_peer.py', plant=True, name='f405-system.board')}\n")
-    scenario = out / "system.yaml"
+    h7 = args.fc == "h7"
+    h7_elf = ROOT / "tmp/drone/pixhawk6x-gesture.elf"                  # simulation/drone/pixhawk6x/build.sh
+    if h7 and not h7_elf.exists():
+        sys.exit(f"{h7_elf} missing: run sh simulation/drone/pixhawk6x/build.sh")
+    gcs = HERE / "peers/system_peer.py"
+    machines += (f"  drone:\n    mcu: {'Pixhawk6X' if h7 else 'STM32F405RG'}\n    elf: {h7_elf if h7 else ELF}\n"
+                 f"    overlay: {h7_board(fixtures, gcs) if h7 else board(fixtures, gcs=gcs, plant=True, name='f405-system.board')}\n")
+    scenario = out / ("system-h7.yaml" if h7 else "system.yaml")
     put(scenario, f"machines:\n{machines}media:\n  - type: ble\n    connect: [left.radio, right.radio, hub.radio]\n"
-                        "  - type: uart\n    connect: [drone.usart1, drone.gcs]\n"
+                        f"  - type: uart\n    connect: [drone.{'uart7' if h7 else 'usart1'}, drone.gcs]\n"
                         f"timeout: {args.timeout}\nexpect:\n  - \"RESULT: PASS\"\nexpect_absent:\n  - \"RESULT: FAIL\"\n  - \"HardFault\"\n")
-    env = dict(os.environ, PYTHONUNBUFFERED="1", PALMPILOT_DRONE="f405", PALMPILOT_DRONE_BOARD=str(fixtures / "tests/stm/matek-f405-wing"),
+    board_dir = fixtures / "tests/stm" / ("pixhawk6x/arducopter-valkyrie" if h7 else "matek-f405-wing")
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PALMPILOT_DRONE=args.fc, PALMPILOT_DRONE_BOARD=str(board_dir),
                PYTHONPATH=os.pathsep.join(filter(None, [str(HERE / "peers"), str(DRONE), str(ROOT / "firmware/tests/fixtures"),
                                                         os.environ.get("PYRITE_PYSITE")])))
+    console = ["--usb-cdc-console", "drone.usb_otg_fs"] if h7 else []        # the H7's SERIAL0 is USB CDC
     start = time.monotonic()
-    code = subprocess.run([sim, "run", "--scenario", str(scenario), "--ascii", *os.environ.get("PYRITE_SIM_ARGS", "").split()],
+    code = subprocess.run([sim, "run", "--scenario", str(scenario), "--ascii", *console, *os.environ.get("PYRITE_SIM_ARGS", "").split()],
                           env=env, cwd=ROOT).returncode
     print(f"wall {time.monotonic() - start:.0f} s, exit {code}", file=sys.stderr)
     return code
@@ -182,11 +215,13 @@ def main() -> int:
     ap.add_argument("--drone", action="store_true", help="test: add the F405 ArduCopter machine, the hub bridge to its USART1")
     ap.add_argument("--replay", action="store_true", help="test: scripted stand-in hands (apps/replay)")
     ap.add_argument("--plant", action="store_true", help="test: the drone flies quad_plant")
-    ap.add_argument("--timeout", type=float, default=75, help="virtual seconds")
+    ap.add_argument("--fc", choices=["f405", "h7"], default="f405", help="system: the flight controller, Matek F405-Wing or Pixhawk 6X (STM32H753)")
+    ap.add_argument("--timeout", type=float, help="virtual seconds (default 75; 120 for system --fc h7, whose firmware boots twice at 18 s)")
     args = ap.parse_args()
+    args.timeout = args.timeout or (120 if args.stage == "system" and args.fc == "h7" else 75)
     sim = os.environ.get("PYRITE_SIM") or sys.exit("set PYRITE_SIM to pyrite's target/release/sim")
     fixtures = Path(os.environ.get("PYRITE_FIXTURES") or sys.exit("set PYRITE_FIXTURES to a sim-fixtures checkout"))
-    if not ELF.exists():
+    if not ELF.exists() and not (args.stage == "system" and args.fc == "h7"):
         sys.exit(f"{ELF} missing: run sh simulation/drone/fetch_arducopter.sh")
     if args.stage == "system":
         return run_system(args, sim, fixtures)

@@ -1,0 +1,18 @@
+# Overrides on the sim-fixtures Pixhawk 6X Valkyrie defaults for the gesture drone (appended last, so they win).
+# The Valkyrie set bakes FORMAT_VERSION 120, equal to the firmware's own, so ArduPilot never saves it and wipes
+# parameter storage at every boot; dropped by build.sh. Quad X on the FMU PWM outputs (no IOMCU), plain PWM, no
+# safety switch or power module.
+FRAME_CLASS 1
+FRAME_TYPE 1
+MOT_PWM_TYPE 0
+SERVO1_FUNCTION 33
+SERVO2_FUNCTION 34
+SERVO3_FUNCTION 35
+SERVO4_FUNCTION 36
+BRD_SAFETY_DEFLT 0
+BATT_MONITOR 0
+# The Valkyrie set takes height and vertical speed from GPS and yaw from a compass; this drone has neither (as the F405 build).
+EK3_SRC1_POSZ 1
+EK3_SRC1_VELZ 0
+GPS1_TYPE 0
+COMPASS_ENABLE 0

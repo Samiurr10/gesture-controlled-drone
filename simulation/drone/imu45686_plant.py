@@ -3,6 +3,7 @@
 # its motion in this slot's chip axes. SLOT (1, 2 or 3 = SPI1/2/3) is set by the board line.
 import math
 import os
+import pickle
 import random
 import struct
 
@@ -64,3 +65,15 @@ class Slave(_base.Slave):
         return (bytes([0x78]) + a[0][0] + a[1][0] + a[2][0] + g[0][0] + g[1][0] + g[2][0]
                 + struct.pack('<h', 0) + struct.pack('<H', self.ts)
                 + bytes([(a[0][1] << 4) | g[0][1], (a[1][1] << 4) | g[1][1], (a[2][1] << 4) | g[2][1]]))
+
+    # Every slot advances the same plant to the same instant, so each saves it (and the shared noise stream) with its own FIFO.
+    def snapshot(self):
+        return pickle.dumps({"imu": super().snapshot(), "plant": quad_plant.PLANT.snapshot_state(),
+                             "noise": _noise.getstate() if _noise else None})
+
+    def restore(self, data):
+        d = pickle.loads(data)
+        super().restore(d["imu"])
+        quad_plant.PLANT.restore_state(d["plant"])
+        if _noise and d["noise"]:
+            _noise.setstate(d["noise"])

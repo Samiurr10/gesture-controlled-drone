@@ -1,19 +1,19 @@
 #!/bin/sh
-# Builds tmp/drone/pixhawk6x-arducopter.elf: ArduCopter 4.7.1 (tag Copter-4.7.1, the commit
-# of the stock release) for the Pixhawk6X board, with defaults.parm built in. The stock
-# release defaults to BRD_IO_ENABLE 1 and stops at boot on "Failed to update IO firmware"
-# when no IOMCU answers, before MAVLink starts, so the parameter cannot be set over the link.
-# Toolchain: gcc-arm-none-eabi 10-2020-q4, the one ArduPilot's release builds use.
-# The checkout and defaults.parm need paths without spaces: ChibiOS's make splits on them.
-#   sh simulation/drone/pixhawk6x/build.sh <ardupilot checkout at Copter-4.7.1> <toolchain bin dir>
+# Builds tmp/drone/pixhawk6x-gesture.elf: ArduCopter for the Pixhawk 6X (sim-fixtures' arducopter-valkyrie build, ArduPilot
+# master 9dd2e0f3 = 4.8.0-dev) with the fixture's Valkyrie defaults minus FORMAT_VERSION, plus gesture.parm. The fixture ELF
+# itself loses every parameter at reboot (FORMAT_VERSION default = firmware's, so it is never stored), and ArduCopter 4.7.1's
+# Pixhawk6X image does not get past IMU detection on pyrite's board.
+# Toolchain: Arm GNU 11.3.rel1; waf needs empy==3.3.4, pexpect, future. Paths without spaces.
+#   sh simulation/drone/pixhawk6x/build.sh <ardupilot checkout at 9dd2e0f3> <arm-none-eabi bin dir> <sim-fixtures checkout>
 set -eu
-AP=${1:?ardupilot checkout}; GCC=${2:?arm-none-eabi bin dir}
+AP=${1:?ardupilot checkout}; GCC=${2:?arm-none-eabi bin dir}; SF=${3:?sim-fixtures checkout}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../../.." && pwd)
 export PATH="$GCC:$PATH"
-PARM="$AP/palmpilot-defaults.parm"
-cp "$HERE/defaults.parm" "$PARM"
+PARM="$AP/gesture-defaults.parm"
+{ grep -v -E '^(FORMAT_VERSION|BRD_IO_ENABLE) ' "$SF/tests/stm/pixhawk6x/arducopter-valkyrie/defaults.parm"; echo "BRD_IO_ENABLE 0"
+  grep -v '^#' "$HERE/gesture.parm"; } > "$PARM"
 cd "$AP"
 ./waf configure --board Pixhawk6X --default-parameters="$PARM"
 ./waf copter
 mkdir -p "$ROOT/tmp/drone"
-cp build/Pixhawk6X/bin/arducopter "$ROOT/tmp/drone/pixhawk6x-arducopter.elf"
+cp build/Pixhawk6X/bin/arducopter "$ROOT/tmp/drone/pixhawk6x-gesture.elf"
