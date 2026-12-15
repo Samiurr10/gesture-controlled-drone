@@ -1,6 +1,8 @@
 # Samples the motor timers every millisecond for quad_plant. A pyrite peer reads the bus only from
 # its own on_timer (ctx.bus_read raises elsewhere), so the IMU peer, which advances the plant,
 # reads this cache instead of the timers.
+import pickle
+
 import quad_plant
 
 PERIOD_US = 1000
@@ -20,3 +22,9 @@ class Peripheral:
 
     def on_access(self, req):
         req.value = 0
+
+    def snapshot(self):
+        return pickle.dumps(self.cache)
+
+    def restore(self, data):
+        self.cache.update(pickle.loads(data))      # in place: BUS_READ reads self.cache

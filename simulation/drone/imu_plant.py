@@ -2,6 +2,7 @@
 # airframe, reading the motor pulses from the flight controller's timers.
 import math
 import os
+import pickle
 import random
 
 import _board_peers
@@ -30,3 +31,15 @@ class Slave(_base.Slave):
         super().tick()
         if self.samples > before[0] and self.records == before[1]:
             quad_plant.PLANT.imu_drops += 1           # FIFO full: this sample, or the oldest, is lost
+
+    # This peer owns quad_plant.PLANT (it advances it), so it saves it, and the noise generator, with the ICM-42688's own state.
+    def snapshot(self):
+        return pickle.dumps({"imu": super().snapshot(), "plant": quad_plant.PLANT.snapshot_state(),
+                             "noise": _noise.getstate() if _noise else None})
+
+    def restore(self, data):
+        d = pickle.loads(data)
+        super().restore(d["imu"])
+        quad_plant.PLANT.restore_state(d["plant"])
+        if _noise and d["noise"]:
+            _noise.setstate(d["noise"])

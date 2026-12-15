@@ -94,6 +94,16 @@ class Plant:
         self.imu_drops = 0            # samples the IMU FIFO had no room for
         self.log = []                 # (t_s, pos, vel, roll, pitch, yaw, pulses)
 
+    def snapshot_state(self):
+        """Everything that decides the plant's future, for a peer's snapshot(): the fields, and the airframe model's own."""
+        state = {k: v for k, v in vars(self).items() if k != "airframe"}
+        return {"plant": state, "airframe": vars(self.airframe).copy() if self.airframe else None}
+
+    def restore_state(self, saved):
+        vars(self).update({k: (list(v) if isinstance(v, list) else v) for k, v in saved["plant"].items()})
+        if saved["airframe"]:
+            vars(self.airframe).update(saved["airframe"])
+
     def read_motors(self, bus_read):
         for i, (base, ch) in enumerate(MOTOR_CHANNELS):
             psc = bus_read(base + PSC, 4)
